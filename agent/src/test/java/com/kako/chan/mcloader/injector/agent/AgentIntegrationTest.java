@@ -233,6 +233,33 @@ public class AgentIntegrationTest {
         }
     }
 
+    @Test public void subscribableEventsEmitCleanJsonInIsolatedProcessWithoutInfoLogNoise() throws Exception {
+        String originPrefix = base + "/official/";
+        String brokenPrefix = base + "/broken/";
+        String rawUrl = originPrefix + "forge.jar?secret=123#frag";
+        Output out = execute(true, null, new String[] {
+                "-Dmcloader.injector.events=stderr",
+                "-Dmcloader.injector.sources=bmclapi,official",
+                "-Dmcloader.injector.source.bmclapi=" + originPrefix + "=>" + brokenPrefix,
+                "-Dmcloader.injector.source.official=original"
+        }, "stream", rawUrl);
+        assertEquals(out.stderr, 0, out.exitCode);
+        assertTrue(out.stdout, out.stdout.contains("BODY /official/forge.jar?secret=123"));
+        assertFalse(out.stderr, out.stderr.contains("[mcloader-injector] INFO"));
+        assertFalse(out.stderr, out.stderr.contains("secret"));
+        assertTrue(out.stderr, out.stderr.contains(
+                "[mcloader-injector:event] {\"type\":\"download\",\"source\":\"bmclapi\",\"url\":\""
+                        + originPrefix + "forge.jar\",\"target\":\"" + brokenPrefix + "forge.jar\"}"));
+        assertTrue(out.stderr, out.stderr.contains(
+                "[mcloader-injector:event] {\"type\":\"fallback\",\"from\":\"bmclapi\",\"to\":\"official\",\"url\":\""
+                        + originPrefix + "forge.jar\",\"target\":\"" + originPrefix + "forge.jar\",\"reason\":\"HTTP 502\"}"));
+
+        Output badEvents = execute(false, "http://forward.invalid/=>" + base + "/mirror/", new String[] {
+                "-Dmcloader.injector.events=invalid"}, "stream", "http://forward.invalid/file");
+        assertNotEquals(0, badEvents.exitCode);
+        assertTrue(badEvents.stderr, badEvents.stderr.contains("[mcloader-injector] ERROR"));
+    }
+
     private String run(boolean isolated, String table, String[] properties, String mode, String url) throws Exception {
         Output output = execute(isolated, table, properties, mode, url);
         assertEquals(output.stderr, 0, output.exitCode);

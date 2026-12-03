@@ -29,7 +29,7 @@ public final class InstallerAgent {
             }
             bootstrapJar = new JarFile(bridge.toFile());
             instrumentation.appendToBootstrapClassLoaderSearch(bootstrapJar);
-            InjectorLog.configure(logLevel);
+            InjectorLog.configure(logLevel, table.eventsStderr);
             UrlBridge.install(
                     table.sourceIds(),
                     table.originalFlags(),

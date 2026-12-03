@@ -22,6 +22,7 @@ public class RuleTableTest {
         assertEquals(10_000, result.connectTimeoutMs);
         assertEquals(30_000, result.readTimeoutMs);
         assertNull(result.tempDir);
+        assertFalse(result.eventsStderr);
     }
 
     @Test public void agentArgumentsAreUsedWithoutSystemRules() {
@@ -146,6 +147,19 @@ public class RuleTableTest {
         assertEquals(0, parsed.connectTimeoutMs);
         assertEquals(4500, parsed.readTimeoutMs);
         assertEquals(Paths.get("/tmp/mcloader-test-spill"), parsed.tempDir);
+        assertFalse(parsed.eventsStderr);
+
+        custom.setProperty("mcloader.injector.events", " stderr ");
+        assertTrue(RuleTable.parse(null, custom).eventsStderr);
+        custom.setProperty("mcloader.injector.events", " none ");
+        assertFalse(RuleTable.parse(null, custom).eventsStderr);
+
+        for (String badEvents : new String[] {"", " ", "true", "stdout", "json"}) {
+            Properties invalidEvents = new Properties();
+            invalidEvents.setProperty("mcloader.injector.rule", "http://a.invalid/=>http://b.invalid/");
+            invalidEvents.setProperty("mcloader.injector.events", badEvents);
+            assertThrows(badEvents, IllegalArgumentException.class, () -> RuleTable.parse(null, invalidEvents));
+        }
 
         for (String badTimeout : new String[] {"", " ", "-1", "abc"}) {
             Properties badConnect = new Properties();

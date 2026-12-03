@@ -76,15 +76,19 @@ public final class UrlBridge {
         }
         String value = url.toExternalForm();
         List<FallbackSession.Candidate> candidates = resolveCandidates(url, value, current.sources);
-        if (candidates.isEmpty()) {
-            return openNative(url, hasExplicitProxy, proxy);
-        }
-        if (candidates.size() == 1) {
-            FallbackSession.Candidate only = candidates.get(0);
-            if (!only.externalForm.equals(value)) {
-                InjectorLog.rewrite(url, only.url);
+        if (!InjectorLog.isEventsEnabled()) {
+            if (candidates.isEmpty()) {
+                return openNative(url, hasExplicitProxy, proxy);
             }
-            return openNative(only.url, hasExplicitProxy, proxy);
+            if (candidates.size() == 1) {
+                FallbackSession.Candidate only = candidates.get(0);
+                if (!only.externalForm.equals(value)) {
+                    InjectorLog.rewrite(url, only.url);
+                }
+                return openNative(only.url, hasExplicitProxy, proxy);
+            }
+        } else if (candidates.isEmpty()) {
+            candidates = Collections.singletonList(new FallbackSession.Candidate("direct", url, value));
         }
         FallbackSession session = new FallbackSession(
                 url,

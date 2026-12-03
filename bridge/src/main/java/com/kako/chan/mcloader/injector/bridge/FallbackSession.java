@@ -624,6 +624,7 @@ final class FallbackSession {
         }
         if (!canFallback()) {
             Candidate primary = candidates.get(0);
+            InjectorLog.eventDownload(primary.id, originalUrl, primary.url);
             if (!primary.externalForm.equals(originalExternalForm)) {
                 InjectorLog.rewrite(originalUrl, primary.url);
             }
@@ -645,6 +646,11 @@ final class FallbackSession {
     private void connectFromIndex(int startIndex) throws IOException {
         for (int i = startIndex; i < candidates.size(); i++) {
             Candidate candidate = candidates.get(i);
+            if (i == 0) {
+                InjectorLog.eventDownload(candidate.id, originalUrl, candidate.url);
+            } else {
+                InjectorLog.eventFallback(lastFailedSource, candidate.id, originalUrl, candidate.url, lastReason);
+            }
             final HttpURLConnection conn;
             final int status;
             try {

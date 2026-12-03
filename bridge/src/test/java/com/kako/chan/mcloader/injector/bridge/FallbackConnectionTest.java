@@ -42,12 +42,12 @@ public class FallbackConnectionTest {
 
     @Before
     public void resetLog() {
-        InjectorLog.configure(InjectorLog.ERROR);
+        InjectorLog.configure(InjectorLog.ERROR, false);
     }
 
     @After
     public void tearDown() {
-        InjectorLog.configure(InjectorLog.ERROR);
+        InjectorLog.configure(InjectorLog.ERROR, false);
         for (HttpServer server : servers) {
             server.stop(0);
         }
@@ -412,6 +412,122 @@ public class FallbackConnectionTest {
         assertSame(factory, https.getSSLSocketFactory());
         assertEquals(200, https.getResponseCode());
         assertEquals("https-fallback-ok", readString(https.getInputStream()));
+    }
+
+    @Test
+    public void emitsSubscribableDownloadAndFallbackEventsAcrossChainSingleSourceAndDirect() throws Exception {
+        HttpServer m1 = newHttpServer();
+        m1.createContext("/m1/", exchange -> respond(exchange, 404, "missing"));
+
+        byte[] payload = "complete-body-from-official".getBytes(StandardCharsets.UTF_8);
+        ServerSocket m2Truncated = startTruncatingServer(payload, 5);
+
+        HttpServer edge = newHttpServer();
+        edge.createContext("/edge/", exchange -> respond(exchange, 200, "single-edge-ok"));
+
+        HttpServer singleMirror = newHttpServer();
+        singleMirror.createContext("/sm/", exchange -> {
+            exchange.getResponseHeaders().set("Location", baseUrl(edge) + "/edge/item");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+
+        HttpServer origin = newHttpServer();
+        origin.createContext("/o/", exchange -> respondBytes(exchange, 200, payload));
+        origin.createContext("/unmatched/", exchange -> respond(exchange, 200, "direct-ok"));
+
+        String originBase = baseUrl(origin) + "/o/";
+        String m1Base = baseUrl(m1) + "/m1/";
+        String m2Base = "http://127.0.0.1:" + m2Truncated.getLocalPort() + "/m2/";
+
+        InjectorLog.configure(InjectorLog.ERROR, true);
+        ByteArrayOutputStream errBytes = new ByteArrayOutputStream();
+        PrintStream oldErr = System.err;
+        System.setErr(new PrintStream(errBytes, true, "UTF-8"));
+        try {
+            // 1. 3-source chain: download(m1) -> fallback(m1->m2, HTTP 404) -> fallback(m2->official, mid-stream)
+            UrlBridge.install(
+                    new String[] {"m1", "m2", "official"},
+                    new boolean[] {false, false, true},
+                    new String[][] {{originBase}, {originBase}, {}},
+                    new String[][] {{m1Base}, {m2Base}, {}},
+                    5_000,
+                    5_000,
+                    null);
+            // Merely opening a connection without connecting emits nothing yet
+            HttpURLConnection idle = (HttpURLConnection) UrlBridge.openConnection(new URL(originBase + "idle.jar"));
+            assertNotNull(idle);
+            assertEquals("", errBytes.toString("UTF-8"));
+
+            URL targetFile = new URL(originBase + "mod-1.0.jar?token=hide#frag");
+            assertArrayEquals(payload, readBytes(UrlBridge.openStream(targetFile)));
+
+            String[] chainLines = errBytes.toString("UTF-8").trim().split("\\R");
+            assertEquals(3, chainLines.length);
+            String cleanOriginUrl = originBase + "mod-1.0.jar";
+            assertEquals(
+                    "[mcloader-injector:event] {\"type\":\"download\",\"source\":\"m1\",\"url\":\""
+                            + cleanOriginUrl + "\",\"target\":\"" + m1Base + "mod-1.0.jar\"}",
+                    chainLines[0]);
+            assertEquals(
+                    "[mcloader-injector:event] {\"type\":\"fallback\",\"from\":\"m1\",\"to\":\"m2\",\"url\":\""
+                            + cleanOriginUrl + "\",\"target\":\"" + m2Base + "mod-1.0.jar\",\"reason\":\"HTTP 404\"}",
+                    chainLines[1]);
+            assertTrue(
+                    chainLines[2],
+                    chainLines[2].startsWith(
+                            "[mcloader-injector:event] {\"type\":\"fallback\",\"from\":\"m2\",\"to\":\"official\",\"url\":\""
+                                    + cleanOriginUrl + "\",\"target\":\"" + cleanOriginUrl + "\",\"reason\":\""));
+            assertFalse(errBytes.toString("UTF-8").contains("token"));
+            assertFalse(errBytes.toString("UTF-8").contains("frag"));
+
+            // JSON escaping of special characters in event fields
+            errBytes.reset();
+            InjectorLog.eventFallback(
+                    "m1",
+                    "m2",
+                    new URL("http://example.invalid/a\"b\\c"),
+                    new URL("http://mirror.invalid/a\"b\\c"),
+                    "bad\nline\t\"err\"");
+            assertEquals(
+                    "[mcloader-injector:event] {\"type\":\"fallback\",\"from\":\"m1\",\"to\":\"m2\","
+                            + "\"url\":\"http://example.invalid/a\\\"b\\\\c\","
+                            + "\"target\":\"http://mirror.invalid/a\\\"b\\\\c\","
+                            + "\"reason\":\"bad\\nline\\t\\\"err\\\"\"}",
+                    errBytes.toString("UTF-8").trim());
+
+            // 2. Single-source with 302 redirect + unmatched direct URL
+            errBytes.reset();
+            String singleBase = baseUrl(singleMirror) + "/sm/";
+            UrlBridge.install(
+                    new String[] {"bmclapi"},
+                    new boolean[] {false},
+                    new String[][] {{originBase}},
+                    new String[][] {{singleBase}},
+                    5_000,
+                    5_000,
+                    null);
+            HttpURLConnection forgeConn = (HttpURLConnection) UrlBridge.openConnection(new URL(originBase + "lib.jar"));
+            forgeConn.setInstanceFollowRedirects(false);
+            assertEquals(200, forgeConn.getResponseCode());
+            assertEquals("single-edge-ok", readString(forgeConn.getInputStream()));
+
+            String directUrl = baseUrl(origin) + "/unmatched/plain.txt";
+            assertEquals("direct-ok", readString(UrlBridge.openStream(new URL(directUrl))));
+
+            String[] singleLines = errBytes.toString("UTF-8").trim().split("\\R");
+            assertEquals(2, singleLines.length);
+            assertEquals(
+                    "[mcloader-injector:event] {\"type\":\"download\",\"source\":\"bmclapi\",\"url\":\""
+                            + originBase + "lib.jar\",\"target\":\"" + singleBase + "lib.jar\"}",
+                    singleLines[0]);
+            assertEquals(
+                    "[mcloader-injector:event] {\"type\":\"download\",\"source\":\"direct\",\"url\":\""
+                            + directUrl + "\",\"target\":\"" + directUrl + "\"}",
+                    singleLines[1]);
+        } finally {
+            System.setErr(oldErr);
+        }
     }
 
     private void installTwoSources(

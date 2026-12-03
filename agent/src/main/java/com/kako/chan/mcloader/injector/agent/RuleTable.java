@@ -25,6 +25,7 @@ final class RuleTable {
     private static final String CONNECT_TIMEOUT = "mcloader.injector.connectTimeout";
     private static final String READ_TIMEOUT = "mcloader.injector.readTimeout";
     private static final String TEMP_DIR = "mcloader.injector.tempDir";
+    private static final String EVENTS = "mcloader.injector.events";
 
     static final class SourceEntry {
         final String id;
@@ -55,13 +56,15 @@ final class RuleTable {
     final int connectTimeoutMs;
     final int readTimeoutMs;
     final Path tempDir;
+    final boolean eventsStderr;
 
     private RuleTable(
             boolean multiSource,
             List<SourceEntry> sources,
             int connectTimeoutMs,
             int readTimeoutMs,
-            Path tempDir) {
+            Path tempDir,
+            boolean eventsStderr) {
         this.multiSource = multiSource;
         this.sources = Collections.unmodifiableList(new ArrayList<>(sources));
         if (!multiSource && sources.size() == 1) {
@@ -74,12 +77,14 @@ final class RuleTable {
         this.connectTimeoutMs = connectTimeoutMs;
         this.readTimeoutMs = readTimeoutMs;
         this.tempDir = tempDir;
+        this.eventsStderr = eventsStderr;
     }
 
     static RuleTable parse(String agentArgs, Properties properties) {
         int connectTimeoutMs = parseNonNegativeInt(properties, CONNECT_TIMEOUT, DEFAULT_CONNECT_TIMEOUT_MS);
         int readTimeoutMs = parseNonNegativeInt(properties, READ_TIMEOUT, DEFAULT_READ_TIMEOUT_MS);
         Path tempDir = parseTempDir(properties, TEMP_DIR);
+        boolean eventsStderr = parseEvents(properties, EVENTS);
 
         List<String> legacyKeys = new ArrayList<>();
         List<String> multiKeys = new ArrayList<>();
@@ -97,7 +102,7 @@ final class RuleTable {
                         "Cannot mix mcloader.injector.sources/source.* with mcloader.injector.table/rule*");
             }
             List<SourceEntry> entries = parseMultiSources(properties, multiKeys);
-            return new RuleTable(true, entries, connectTimeoutMs, readTimeoutMs, tempDir);
+            return new RuleTable(true, entries, connectTimeoutMs, readTimeoutMs, tempDir, eventsStderr);
         }
 
         legacyKeys.sort(String::compareTo);
@@ -109,7 +114,8 @@ final class RuleTable {
             for (String key : legacyKeys) values.add(properties.getProperty(key));
         }
         SourceEntry single = parseMappedSource("default", values);
-        return new RuleTable(false, Collections.singletonList(single), connectTimeoutMs, readTimeoutMs, tempDir);
+        return new RuleTable(
+                false, Collections.singletonList(single), connectTimeoutMs, readTimeoutMs, tempDir, eventsStderr);
     }
 
     String[] sourceIds() {
@@ -289,5 +295,18 @@ final class RuleTable {
             throw new IllegalArgumentException(key + " is not a directory: " + trimmed);
         }
         return path;
+    }
+
+    private static boolean parseEvents(Properties properties, String key) {
+        String raw = properties.getProperty(key);
+        if (raw == null) return false;
+        switch (raw.trim()) {
+            case "none":
+                return false;
+            case "stderr":
+                return true;
+            default:
+                throw new IllegalArgumentException(key + " must be none or stderr");
+        }
     }
 }
