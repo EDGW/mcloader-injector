@@ -18,6 +18,13 @@ public class NetworkClient {
             InputStream stream;
             if ("stream".equals(args[0]) || "error".equals(args[0])) {
                 stream = original.openStream();
+            } else if ("forge".equals(args[0])) {
+                HttpURLConnection http = (HttpURLConnection) original.openConnection();
+                http.setInstanceFollowRedirects(false);
+                int status = http.getResponseCode();
+                System.out.println("STATUS " + status);
+                System.out.println("FINAL_TARGET " + http.getURL());
+                stream = http.getInputStream();
             } else {
                 URLConnection connection;
                 if ("explicit-proxy".equals(args[0])) {
@@ -33,6 +40,7 @@ public class NetworkClient {
                 }
                 System.out.println("TARGET " + connection.getURL());
                 stream = connection.getInputStream();
+                System.out.println("FINAL_TARGET " + connection.getURL());
             }
             try (InputStream input = stream) {
                 ByteArrayOutputStream bytes = new ByteArrayOutputStream();

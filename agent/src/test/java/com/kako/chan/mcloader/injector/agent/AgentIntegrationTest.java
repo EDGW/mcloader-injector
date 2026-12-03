@@ -2,8 +2,13 @@ package com.kako.chan.mcloader.injector.agent;
 
 import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,7 +23,7 @@ import org.junit.Before;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
-/** Runs the packaged agent in a separate JVM against a real local HTTP endpoint. */
+/** Runs the packaged agent in a separate JVM against real local HTTP endpoints. */
 public class AgentIntegrationTest {
     private HttpServer server;
     private String base;
@@ -29,9 +34,20 @@ public class AgentIntegrationTest {
         server.createContext("/", exchange -> {
             String uri = exchange.getRequestURI().toString();
             requests.add(uri);
+            if (uri.startsWith("/dead-redirect/")) {
+                int closedPort;
+                try (ServerSocket ss = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+                    closedPort = ss.getLocalPort();
+                }
+                exchange.getResponseHeaders().set("Location", "http://127.0.0.1:" + closedPort + "/edge");
+                exchange.sendResponseHeaders(302, -1);
+                exchange.close();
+                return;
+            }
             byte[] body = uri.getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(uri.contains("missing") ? 404 : 200, body.length);
-            try (java.io.OutputStream out = exchange.getResponseBody()) { out.write(body); }
+            int status = uri.contains("missing") ? 404 : (uri.startsWith("/broken/") ? 502 : 200);
+            exchange.sendResponseHeaders(status, body.length);
+            try (OutputStream out = exchange.getResponseBody()) { out.write(body); }
         });
         server.start();
         base = "http://127.0.0.1:" + server.getAddress().getPort();
@@ -129,6 +145,92 @@ public class AgentIntegrationTest {
         assertNotEquals(0, output.exitCode);
         assertTrue(output.stderr, output.stderr.contains("[mcloader-injector] ERROR"));
         assertFalse(output.stdout, output.stdout.contains("ORIGINAL"));
+    }
+
+    @Test public void multiSourceFallbackAcrossEntryPointsAndIsolatedForgeRedirectPattern() throws Exception {
+        String originPrefix = base + "/official/";
+        String[] multiProps = new String[] {
+                "-Dmcloader.injector.log=info",
+                "-Dmcloader.injector.sources=bmclapi,official",
+                "-Dmcloader.injector.source.bmclapi=" + originPrefix + "=>" + base + "/broken/",
+                "-Dmcloader.injector.source.official=original"
+        };
+
+        for (String mode : new String[] {"connection", "proxy", "stream"}) {
+            requests.clear();
+            String url = originPrefix + mode + "?q=val#frag";
+            Output out = execute(false, "ignored-agent-args", multiProps, mode, url);
+            assertEquals(out.stderr, 0, out.exitCode);
+            assertEquals("/broken/" + mode + "?q=val", requests.poll(5, TimeUnit.SECONDS));
+            assertEquals("/official/" + mode + "?q=val", requests.poll(5, TimeUnit.SECONDS));
+            assertTrue(out.stdout, out.stdout.contains("BODY /official/" + mode + "?q=val"));
+            assertTrue(out.stdout, out.stdout.contains("ORIGINAL " + url));
+            if (!"stream".equals(mode)) {
+                assertTrue(out.stdout, out.stdout.contains("TARGET " + base + "/broken/" + mode + "?q=val#frag"));
+                assertTrue(out.stdout, out.stdout.contains("FINAL_TARGET " + url));
+            }
+            assertTrue(out.stderr, out.stderr.contains(
+                    "[mcloader-injector] INFO fallback bmclapi -> official for " + originPrefix + mode + " (HTTP 502)"));
+        }
+
+        // Isolated parent=null processor using Forge setInstanceFollowRedirects(false) + 302 to dead edge
+        requests.clear();
+        String forgeUrl = originPrefix + "forge-lib.jar";
+        Output isolatedForge = execute(true, null, new String[] {
+                "-Dmcloader.injector.log=info",
+                "-Dmcloader.injector.sources=bmclapi,official",
+                "-Dmcloader.injector.source.bmclapi=" + originPrefix + "=>" + base + "/dead-redirect/",
+                "-Dmcloader.injector.source.official=original"
+        }, "forge", forgeUrl);
+        assertEquals(isolatedForge.stderr, 0, isolatedForge.exitCode);
+        assertEquals("/dead-redirect/forge-lib.jar", requests.poll(5, TimeUnit.SECONDS));
+        assertEquals("/official/forge-lib.jar", requests.poll(5, TimeUnit.SECONDS));
+        assertTrue(isolatedForge.stdout, isolatedForge.stdout.contains("STATUS 200"));
+        assertTrue(isolatedForge.stdout, isolatedForge.stdout.contains("FINAL_TARGET " + forgeUrl));
+        assertTrue(isolatedForge.stdout, isolatedForge.stdout.contains("BODY /official/forge-lib.jar"));
+        assertTrue(isolatedForge.stderr, isolatedForge.stderr.contains(
+                "[mcloader-injector] INFO fallback bmclapi -> official for " + forgeUrl));
+    }
+
+    @Test public void multiSourceMidStreamTruncationRecoversAndRedactsFallbackLog() throws Exception {
+        try (ServerSocket truncatingMirror = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))) {
+            Thread worker = new Thread(() -> {
+                try (Socket client = truncatingMirror.accept()) {
+                    InputStream in = client.getInputStream();
+                    in.read(new byte[1024]);
+                    OutputStream out = client.getOutputStream();
+                    out.write(("HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\npartial")
+                            .getBytes(StandardCharsets.ISO_8859_1));
+                    out.flush();
+                } catch (IOException ignored) {
+                }
+            });
+            worker.setDaemon(true);
+            worker.start();
+
+            String authOriginPrefix = base.replace("http://", "http://orig-user:orig-pass@") + "/official/";
+            String authMirrorPrefix = "http://mir-user:mir-pass@127.0.0.1:" + truncatingMirror.getLocalPort() + "/m/";
+            String secretUrl = authOriginPrefix + "client.jar?auth=top-secret#priv-frag";
+
+            Output out = execute(true, null, new String[] {
+                    "-Dmcloader.injector.log=debug",
+                    "-Dmcloader.injector.sources=bmclapi,official",
+                    "-Dmcloader.injector.source.bmclapi=" + authOriginPrefix + "=>" + authMirrorPrefix,
+                    "-Dmcloader.injector.source.official=original"
+            }, "stream", secretUrl);
+
+            assertEquals(out.stderr, 0, out.exitCode);
+            assertEquals("/official/client.jar?auth=top-secret", requests.poll(5, TimeUnit.SECONDS));
+            assertTrue(out.stdout, out.stdout.contains("BODY /official/client.jar?auth=top-secret"));
+            assertTrue(out.stderr, out.stderr.contains(
+                    "[mcloader-injector] INFO fallback bmclapi -> official for " + base + "/official/client.jar ("));
+            assertTrue(out.stderr, out.stderr.contains("(EOFException)") || out.stderr.contains("(IOException)"));
+            for (String secret : new String[] {"orig-user", "orig-pass", "mir-user", "mir-pass",
+                    "auth", "top-secret", "priv-frag"}) {
+                assertFalse("Leaked " + secret + " in:\n" + out.stderr, out.stderr.contains(secret));
+            }
+            assertFalse(out.stderr, out.stderr.contains("[mcloader-injector] ERROR"));
+        }
     }
 
     private String run(boolean isolated, String table, String[] properties, String mode, String url) throws Exception {

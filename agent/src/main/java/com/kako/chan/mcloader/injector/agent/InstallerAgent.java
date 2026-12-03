@@ -30,9 +30,16 @@ public final class InstallerAgent {
             bootstrapJar = new JarFile(bridge.toFile());
             instrumentation.appendToBootstrapClassLoaderSearch(bootstrapJar);
             InjectorLog.configure(logLevel);
-            UrlBridge.install(table.from, table.to);
+            UrlBridge.install(
+                    table.sourceIds(),
+                    table.originalFlags(),
+                    table.fromTables(),
+                    table.toTables(),
+                    table.connectTimeoutMs,
+                    table.readTimeoutMs,
+                    table.tempDir);
             instrumentation.addTransformer(new NetworkTransformer());
-            InjectorLog.info("initialized with " + table.from.length + " forwarding rules");
+            InjectorLog.info(table.initSummary());
         } catch (IOException | RuntimeException | LinkageError failure) {
             // Bootstrap failures must be reportable before InjectorLog can be loaded.
             System.err.println(InjectorLog.PREFIX + "ERROR initialization failed: " + failure.getClass().getName());
