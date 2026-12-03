@@ -17,6 +17,10 @@ public final class InjectorLog {
         level = value;
     }
 
+    public static boolean isInfoEnabled() {
+        return level >= INFO;
+    }
+
     public static boolean isDebugEnabled() {
         return level >= DEBUG;
     }
@@ -38,7 +42,14 @@ public final class InjectorLog {
         if (isDebugEnabled()) debug("rewrite " + address(source) + " -> " + address(target));
     }
 
-    private static String address(URL url) {
+    /** Logs successful recovery to a later source after an earlier candidate failed. */
+    public static void fallback(String failedSource, String chosenSource, URL originalUrl, String reason) {
+        if (isInfoEnabled()) {
+            info("fallback " + failedSource + " -> " + chosenSource + " for " + address(originalUrl) + " (" + reason + ")");
+        }
+    }
+
+    static String address(URL url) {
         StringBuilder address = new StringBuilder(url.getProtocol()).append("://").append(url.getHost());
         if (url.getPort() != -1) address.append(':').append(url.getPort());
         return address.append(url.getPath()).toString();
